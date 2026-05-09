@@ -165,155 +165,259 @@ Reload with pandas and check shape + nulls.
 
 Around 1566+ rows depending on when you run it (CISA adds new CVEs regularly).
 
-# Lab 4 — Data Cleaning & Preprocessing (KEV Catalog)
+# Lab 4 — Data Cleaning & Preprocessing (Titanic Dataset)
 
 ## What this lab does
 
-Takes the raw scraped file from lab 3 (`kev_raw.csv`) and cleans it so it's actually usable for analysis. Raw scraped data is never clean — dates are strings, columns are mixed together, there are stray characters from the HTML parser, missing values, etc. This lab fixes all of that.
+Even though the Titanic dataset comes from Kaggle and looks structured, it still needs serious cleaning before it's usable. This notebook goes through all the preprocessing steps — handling missing values, fixing types, engineering features, and checking for outliers.
 
-Output: `kev_clean.csv`
+Input: `titanic.csv`  
+Output: `titanic_clean.csv`
 
+---
 
-## Input / Output
+## Does Kaggle data need cleaning?
 
-| File | Role |
+Yes. Kaggle datasets are formatted (no broken encoding, consistent delimiters) but the data itself is still messy. The Titanic dataset specifically has:
+
+| Column | Problem |
 |---|---|
-| `kev_raw.csv` | input — raw output from lab 3 |
-| `kev_clean.csv` | output — cleaned and ready for analysis |
+| `Age` | ~20% missing values |
+| `Cabin` | ~77% missing — mostly useless |
+| `Embarked` | 2 missing values |
+| `Name` | raw strings, not a usable feature as-is |
+| `Ticket` | inconsistent format, no clear meaning |
+| `Survived`, `Pclass` | stored as int but are actually categories |
 
 ---
 
 ## Cleaning steps
 
 ### 1. Load & inspect
-Check shape, column names, and data types before touching anything.
+Check shape, column names, dtypes, and null counts upfront.
 
-### 2. Missing values
-Only `cwes` has nulls — some CVEs just don't have a CWE assigned yet in the catalog. This is **MCAR** (Missing Completely at Random), meaning the absence of a CWE has nothing to do with the vulnerability itself. Filling with `'Unknown'` is appropriate here.
+### 2. Missing value heatmap
+Visualizing the nulls with a seaborn heatmap makes it immediately obvious where the gaps are — `Age` has scattered nulls, `Cabin` is almost entirely missing.
 
-### 3. Duplicates
-Check and drop any duplicate rows, then reset the index.
+### 3. Drop low-value columns
+- `Cabin` — 77% missing, too many gaps to impute reliably
+- `PassengerId` — just a row index, carries no information
+- `Ticket` — inconsistent format, no predictive value as-is
 
-### 4. Strip whitespace
-All string columns are stripped of leading/trailing spaces. Without this, `'Microsoft'` and `'Microsoft '` would count as different vendors when grouping.
+### 4. Extract titles from Name before dropping it
+`Name` contains titles like Mr., Mrs., Miss., Dr. — these actually carry useful information about age and social status. Extracted into a new `Title` column, rare titles grouped into `'Rare'`, then `Name` is dropped.
 
-### 5. Fix dirty CWE values
-BeautifulSoup left `|` characters in some CWE fields when scraping the HTML. These get removed and extra spaces cleaned up.
+### 5. Impute missing Age
+Three options were considered:
+- drop rows with missing age → lose 20% of the data, not worth it
+- fill with global median → ignores that age varies heavily by title and class
+- **fill with median grouped by Title + Pclass** → chosen — a Mr. in 3rd class has a very different expected age than a Master in 1st class
 
-### 6. Split combined columns
-Two columns were packing multiple values together:
-- `vendor_product` → `"Vendor | Product"` → split into `vendor` and `product`
-- `vulnerability_name` → `"Short name: full description"` → split into `vuln_name` and `description`
+Any remaining nulls (edge case where a whole group has no age data) are filled with the global median.
 
-Both original columns are dropped after splitting.
+### 6. Fill missing Embarked
+Only 2 rows affected. Filled with the mode (`'S'` — Southampton, the most common port).
 
-### 7. Type conversion
-- `date_added` and `due_date` → converted from strings to proper **datetime** objects
-- `known_ransomware` → converted from `'Known'`/`'Unknown'` strings to **boolean** (`True`/`False`)
+### 7. Remove duplicates
+No duplicates expected in Titanic but checking anyway and resetting the index after.
 
-### 8. Inconsistency check
-Logical rule: `due_date` should always be after `date_added`. Any row where that's violated is flagged — it would indicate either a scraping error or bad source data.
+### 8. Fix data types
+`Survived`, `Pclass`, `Sex`, `Embarked`, and `Title` are all stored as int or object but are categorical variables. Converted to `category` dtype.
 
-### 9. Outlier check
-IQR method applied to `date_added` (converted to int64). Flags entries outside `Q1 - 1.5×IQR` or `Q3 + 1.5×IQR`. These would be CVEs with suspiciously old or future-dated entries.
+### 9. Feature engineering
+Two new features added:
+- **`FamilySize`** = `SibSp + Parch + 1` — total number of people in the passenger's family group (including themselves)
+- **`IsAlone`** = 1 if `FamilySize == 1`, 0 otherwise — traveling alone vs with family
+
+These tend to be more useful than `SibSp` and `Parch` separately in analysis and modeling.
+
+### 10. Outlier check (IQR method)
+Applied to `Age` and `Fare`. Outliers are flagged and visualized with boxplots but **not removed** — high Fare values are real 1st class tickets, elderly passengers are real people. Removing them would distort the analysis.
 
 ---
 
-## Output schema: `kev_clean.csv`
+## Output schema: `titanic_clean.csv`
 
 | Column | Type | Description |
 |---|---|---|
-| `cve_id` | string | CVE identifier eg. CVE-2021-44228 |
-| `vendor` | string | vendor name (split from vendor_product) |
-| `product` | string | product name (split from vendor_product) |
-| `vuln_name` | string | short vulnerability name |
-| `description` | string | full description |
-| `cwes` | string | CWE identifiers, cleaned |
-| `known_ransomware` | boolean | True if used in ransomware campaigns |
-| `date_added` | datetime | date added to the KEV catalog |
-| `due_date` | datetime | federal remediation deadline |
+| `Survived` | category | 0 = did not survive, 1 = survived |
+| `Pclass` | category | passenger class (1, 2, 3) |
+| `Sex` | category | male / female |
+| `Age` | float | age in years (imputed where missing) |
+| `SibSp` | int | number of siblings/spouses aboard |
+| `Parch` | int | number of parents/children aboard |
+| `Fare` | float | ticket price |
+| `Embarked` | category | port of embarkation (S / C / Q) |
+| `Title` | category | extracted from name (Mr, Mrs, Miss, Master, Rare) |
+| `FamilySize` | int | SibSp + Parch + 1 |
+| `IsAlone` | int | 1 if traveling alone, 0 otherwise |
 
----
+# Lab 5 — Exploratory Data Analysis (Titanic)
 
-# lab5:Titanic — Exploratory Data Analysis (EDA)
+## What this lab does
 
-## Overview
-
-This notebook explores the Titanic dataset to understand patterns between passenger features and survival.
-
-The process follows a basic EDA workflow: data exploration, understanding the data, and extracting simple insights.
+EDA on the cleaned Titanic dataset (`titanic_clean.csv` from lab 4). The goal is to understand the data, find patterns, and identify which features have the strongest relationship to survival — before touching any model.
 
 ---
 
 ## Dataset
 
-- File: `titanic.csv`
-- 891 passengers
-- Target variable: `Survived` (0 = did not survive, 1 = survived)
-- About 38% of passengers survived
+- **Input:** `titanic_clean.csv` (891 rows, 11 columns — output of lab 4)
+- **Target variable:** `Survived` (0 = did not survive, 1 = survived)
+- **Survival rate:** ~38.4% — moderately imbalanced
 
 ---
 
-## What I did
+## Analysis steps
 
-### 1. Data overview
-I loaded the dataset using pandas and checked its structure, missing values, and data types.  
-I removed columns that were not useful for analysis such as PassengerId, Name, Ticket, and Cabin.
+### 1. Target variable distribution
+Visualized how many passengers survived vs didn't. About 62% died, 38% survived. The imbalance isn't extreme but worth tracking — accuracy alone won't be a reliable metric in the modeling phase.
 
----
+### 2. Numerical data distribution
+Histograms across all numerical features:
+- `Age` — roughly bell-shaped, slight right skew
+- `Fare` — heavily right-skewed, long tail (high-paying 1st class tickets)
+- `SibSp`, `Parch`, `FamilySize` — all concentrated near 0, most people traveled alone or in small groups
 
-### 2. Survival distribution
-I checked how many passengers survived and found that the dataset is slightly imbalanced, with most passengers not surviving.
+### 3. Correlation with Survived
+Used a threshold of |r| > 0.1 instead of 0.5 — `Survived` is binary so raw correlations are naturally lower than with a continuous target. Features passing the threshold:
 
----
+| Feature | Correlation | Direction |
+|---|---|---|
+| `Fare` | strongest positive | higher fare → more likely to survive |
+| `IsAlone` | negative | traveling alone → less likely to survive |
+| `Parch` | slight positive | having family aboard helped slightly |
+| `Age` | slight negative | older passengers had marginally lower survival odds |
 
-### 3. Numerical features
-I analyzed features like Age, Fare, SibSp, Parch, and Pclass.
+### 4. Pairplots
+Scatter plots of each numerical feature against `Survived`. Heavy concentration at y=0 and y=1 (binary target), but trends are visible — especially with `Fare`.
 
-Age and Fare are not evenly distributed and are skewed.  
-Most passengers were traveling alone since SibSp and Parch are mostly zero.
+### 5. Correlation after removing zero values
+Re-ran correlations after filtering out zero values in each feature. `SibSp` and `Parch` show slightly different signals once solo passengers (zeros) are removed — small family groups (1–2) actually had better survival odds than very large ones.
 
----
+### 6. Feature-to-feature heatmap
+Key finding: `FamilySize` is heavily correlated with both `SibSp` and `Parch` (expected, since it was built from them). No need to keep all three in a model — `FamilySize` is sufficient.
 
-### 4. Correlation with survival
-I looked at how features are related to survival.
+### 7. Q → Q: quantitative features vs Survived
+Logistic regression plots (since target is binary) on the golden features list. `Fare` shows the clearest trend. `Age` has a weak but visible negative slope. `IsAlone` shows a clear separation.
 
-Fare has a positive relationship with survival, meaning higher fares tend to have higher survival rates.  
-Pclass has a strong negative relationship, meaning lower class passengers had lower survival chances.  
-Age shows a weak negative trend where younger passengers survived slightly more.  
-SibSp and Parch have weak influence overall.
+### 8. C → Q: categorical features vs Survived
+Boxplots for each categorical feature against `Survived`, then a deeper survival rate bar chart per category.
 
----
+**Key findings:**
 
-### 5. Relationships between features
-Some features are linked with each other.  
-Pclass and Fare are strongly related since higher class tickets cost more.  
-SibSp and Parch are also related because families tend to travel together.  
-Pclass and Age show a slight relationship where higher class passengers tend to be older.
+| Feature | Finding |
+|---|---|
+| `Sex` | strongest predictor — females survived at ~74%, males at ~19% |
+| `Pclass` | clear gradient — 1st class ~63%, 2nd ~47%, 3rd ~24% |
+| `Embarked` | Cherbourg (`C`) passengers had the highest survival rate (~55%), likely due to more 1st class passengers boarding there |
+| `Title` | Miss and Mrs survived at much higher rates than Mr — consistent with the sex finding. Master (young boys) also had elevated survival |
 
----
-
-### 6. Key numerical insights
-Fare and Pclass are the most useful numerical features for predicting survival.  
-Age has a smaller effect but still shows a weak pattern.
-
----
-
-### 7. Categorical features
-Sex is the strongest factor affecting survival, with females having a much higher survival rate than males.  
-Pclass also shows a clear pattern where 1st class passengers survived more than 2nd and 3rd class.  
-Embarked shows that passengers from Cherbourg had higher survival rates.
+### 9. Distribution of categorical features
+Count plots for all categorical columns. `Sex` is nearly balanced, `Embarked` is dominated by Southampton (`S`).
 
 ---
 
-## Main conclusions
+## Key takeaways going into modeling
 
-Sex is the strongest predictor of survival.
+- **`Sex`** is the most powerful single predictor
+- **`Pclass`** and **`Fare`** are strongly linked (higher class = higher fare = higher survival) — watch for multicollinearity
+- **`FamilySize`** covers `SibSp` and `Parch` — use it instead of both
+- **`Title`** is a useful engineered feature — it captures age + sex + social status in one column
+- **`IsAlone`** is a clean binary signal for solo travelers
+- `Embarked` has some signal but likely a proxy for class composition at each port
 
-Passengers in higher classes had better chances of survival.
+---
 
-Higher fares are linked to higher survival probability.
+# Lab 6 — Linear Regression Modeling (Titanic)
 
-Younger passengers had slightly better survival chances.
+## What this lab does
 
-Small families performed better than solo travelers or large families.
+Applies linear regression techniques to `titanic_clean.csv` to model survival probability.
+Even though `Survived` is a binary variable (0 or 1), linear regression can still be applied as a **Linear Probability Model (LPM)** — the predicted values represent estimated probabilities of survival and the coefficients are directly interpretable as probability changes.
+
+Input: `titanic_clean.csv`  
+Output: trained models + evaluation metrics + comparison plots
+
+---
+
+## Why Linear Regression on a binary target?
+
+The goal of this lab is to practice regression techniques — OLS, Ridge, and Lasso — and understand how regularization affects coefficients. Logistic regression is more appropriate for binary classification, but LPM using OLS is a recognized statistical approach and is widely used in econometrics for binary outcomes. The model is still useful and interpretable here.
+
+---
+
+## Steps
+
+### 1. Load & Inspect
+Loaded the clean dataset (891 rows, 11 columns), verified no missing values or duplicates remain.
+
+### 2. EDA
+- Scatter plots of numerical features vs `Survived` with trend lines
+- Correlation heatmap
+- Key finding: `Fare` has the strongest positive correlation with survival, `IsAlone` and `Pclass` are negative predictors
+
+### 3. Encode & Prepare Features
+- One-hot encoded: `Sex`, `Embarked`, `Title` (drop_first=True to avoid dummy variable trap)
+- `Pclass` converted from category to int
+- Dropped `SibSp` and `Parch` — `FamilySize` already captures both
+
+Final features used: `Age`, `Fare`, `Pclass`, `FamilySize`, `IsAlone` + all encoded dummies
+
+### 4. Split & Scale
+- 80/20 train/test split with `random_state=42`
+- `StandardScaler` fitted on training set only — no data leakage
+
+### 5. OLS Linear Regression
+- Fitted with `sklearn.linear_model.LinearRegression`
+- Intercept ≈ baseline survival probability across the dataset
+
+**Key coefficient interpretations:**
+
+| Feature | Direction | Meaning |
+|---|---|---|
+| `Sex_male` | strong negative | being male drops survival probability the most |
+| `Pclass` | negative | lower class = lower survival odds |
+| `Fare` | positive | higher fare = higher survival probability |
+| `IsAlone` | negative | solo travelers had lower survival odds |
+| `Age` | slight negative | older passengers slightly less likely to survive |
+| `Title_Mrs`, `Title_Miss` | positive | female titles → higher survival |
+
+### 6. Evaluation
+
+| Metric | What it measures |
+|---|---|
+| MAE | average absolute error in probability |
+| RMSE | penalizes large errors more, same unit as target |
+| R² | % of variance in Survived explained by the model |
+
+### 7. Residual Analysis
+- Residuals are roughly centered at 0 — good sign
+- Two-cluster pattern in the residual scatter (because the true values are only 0 and 1) — this is expected with a binary target and a linear model
+
+### 8. Overfitting Check
+- Compared train R² vs test R² — small gap indicates the model generalizes well
+- 5-fold cross-validation on training set confirmed stable performance
+
+### 9. Regularization
+
+**Ridge (L2, alpha=1.0):**  
+Shrinks all coefficients toward 0 but keeps all features. Small difference from OLS here — the dataset isn't large enough for heavy overfitting.
+
+**Lasso (L1, alpha=0.01):**  
+Can zero out weak coefficients. Used a small alpha since the correlations with a binary target are inherently weaker. Lasso identified which features contribute the least.
+
+**Regularization path:**  
+Plotted how Lasso coefficients shrink to 0 as lambda increases — confirms which features are dropped first (weakest predictors).
+
+---
+
+## Results summary
+
+| Model | MAE | RMSE | R² |
+|---|---|---|---|
+| OLS | ~0.33 | ~0.41 | ~0.40 |
+| Ridge (a=1.0) | similar | similar | similar |
+| Lasso (a=0.01) | similar | similar | similar |
+
+
